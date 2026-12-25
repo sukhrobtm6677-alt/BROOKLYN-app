@@ -1,0 +1,128 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Бруклин</title><meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-title" content="Бруклин">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#000;color:#fff;font:16px system-ui,sans-serif;padding:env(safe-area-inset-top) 14px 110px}
+header{text-align:center}header img{width:230px;max-width:70%;margin:14px 0}
+#warn{background:#3a1206;border:1px solid #c2481d;border-radius:14px;padding:12px;margin-bottom:12px;color:#ffcdb0}
+input,select,button{font:inherit;color:#fff;background:#181818;border:1px solid #333;border-radius:12px;padding:12px}
+input,select{width:100%}button{cursor:pointer}.lime{background:#a6e22e;color:#152100;border:0;font-weight:700}
+#cats{display:flex;gap:8px;overflow-x:auto;padding:12px 0}#cats button{white-space:nowrap;border-radius:20px;padding:8px 16px}
+.card{display:flex;gap:12px;align-items:center;background:#141414;border:1px solid #2a2a2a;border-radius:16px;padding:10px;margin-bottom:10px}
+.ph{width:64px;height:64px;border-radius:12px;object-fit:cover;background:#222;flex:none;display:grid;place-items:center;font-size:28px}
+.info{flex:1;min-width:0;overflow-wrap:anywhere}.info small{display:block;color:#999}
+.b{display:inline-block;margin-top:5px;font-size:13px;font-weight:700;border-radius:20px;padding:3px 10px;background:#a6e22e;color:#173404}
+.b.y{background:#fac775;color:#412402}.b.r{background:#ff7b7b;color:#3b0808}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;padding:12px 14px calc(12px + env(safe-area-inset-bottom));background:#000d}
+#bar button{flex:1;border-radius:30px;padding:15px}
+dialog{width:94%;max-width:420px;background:#0e0e0e;color:#fff;border:1px solid #333;border-radius:18px;padding:16px}
+dialog::backdrop{background:#000c}label{display:block;margin:10px 0 4px;color:#bbb;font-size:14px}
+.row{display:flex;gap:8px;margin-top:14px}.row button{flex:1}
+#prev{max-width:120px;border-radius:12px;display:block;margin-top:8px}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}.tools button{font-size:13px;color:#aaa}
+</style></head><body>
+<header><img src="logo.png" alt="Brooklyn"></header>
+<div id="warn" hidden></div>
+<input id="q" type="search" placeholder="Поиск по названию или штрих-коду">
+<div id="cats"></div><main id="list"></main>
+<div class="tools"><button id="notify">Включить уведомления</button><button id="save">Сохранить копию данных</button><button id="load">Восстановить из копии</button><input id="file" type="file" accept=".json" hidden></div>
+<div id="bar"><button id="add">＋ Вручную</button><button id="scan" class="lime">▮▯▮ Сканировать</button></div>
+
+<dialog id="cam"><div id="reader"></div><div class="row"><button id="stop">Отмена</button></div></dialog>
+
+<dialog id="dlg"><form id="form">
+<label>Штрих-код</label><input id="code" inputmode="numeric">
+<label>Название</label><input id="name" required>
+<label>Категория</label><select id="cat"></select>
+<label>Годен до</label><input id="date" type="date" required>
+<label>Фото товара</label><input id="photo" type="file" accept="image/*"><img id="prev" hidden alt="">
+<div class="row"><button type="button" id="cancel">Отмена</button><button class="lime">Сохранить</button></div>
+<div class="row" id="extra"><button type="button" id="cal">Напомнить в календаре</button><button type="button" id="del">Удалить</button></div>
+</form></dialog>
+
+<script src="scanner.js"></script>
+<script>
+const CATS=['Вино','Водка','Коньяк и виски','Пиво','Напитки','Другое'];
+const $=id=>document.getElementById(id);
+let db,items=[],known={},cur='Все',editId=null,img='',scanner=null;
+const open=()=>new Promise((ok,no)=>{const r=indexedDB.open('brooklyn',1);
+r.onupgradeneeded=()=>{r.result.createObjectStore('items',{keyPath:'id'});r.result.createObjectStore('known',{keyPath:'code'})};
+r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const all=s=>new Promise((ok,no)=>{const r=db.transaction(s).objectStore(s).getAll();r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const write=(s,fn)=>new Promise((ok,no)=>{const t=db.transaction(s,'readwrite');fn(t.objectStore(s));t.oncomplete=ok;t.onabort=t.onerror=()=>no(t.error)});
+const days=d=>{const[y,m,x]=d.split('-').map(Number),n=new Date();return Math.round((Date.UTC(y,m-1,x)-Date.UTC(n.getFullYear(),n.getMonth(),n.getDate()))/864e5)};
+const word=n=>n%10==1&&n%100!=11?'день':n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?'дня':'дней';
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+
+async function reload(){items=(await all('items')).sort((a,b)=>a.date.localeCompare(b.date));
+known=Object.fromEntries((await all('known')).map(k=>[k.code,k]));render();notify()}
+function render(){
+ const soon=items.filter(i=>days(i.date)<=7&&days(i.date)>=0).length,bad=items.filter(i=>days(i.date)<0).length;
+ $('warn').hidden=!soon&&!bad;
+ $('warn').textContent='⚠️ '+[soon&&'Срок истекает в течение 7 дней: '+soon,bad&&'Просрочено: '+bad].filter(Boolean).join(' · ');
+ $('cats').replaceChildren(...['Все',...CATS].map(c=>{const b=el('button',c==cur?'lime':'',c);b.onclick=()=>{cur=c;render()};return b}));
+ const q=$('q').value.trim().toLowerCase();
+ const show=items.filter(i=>(cur=='Все'||i.cat==cur)&&(i.name.toLowerCase().includes(q)||i.code.includes(q)));
+ $('list').replaceChildren(...show.map(i=>{const n=days(i.date),c=el('div','card'),info=el('div','info');
+  let p;if(i.img){p=el('img','ph');p.src=i.img}else p=el('div','ph','🍇');
+  info.append(el('b','',i.name),el('small','',i.cat+' · годен до '+i.date.split('-').reverse().join('.')),
+   el('span','b'+(n<=7?' r':n<=30?' y':''),n<0?'Просрочено':n==0?'Истекает сегодня':'Осталось '+n+' '+word(n)));
+  c.append(p,info);c.onclick=()=>edit(i);return c}));
+ if(!show.length)$('list').append(el('p','','Пока пусто. Нажмите «Сканировать».'));
+}
+function edit(i){editId=i.id||null;img=i.img||'';$('form').reset();
+ $('code').value=i.code||'';$('name').value=i.name||'';$('cat').value=i.cat||CATS[0];$('date').value=i.date||'';
+ $('prev').hidden=!img;if(img)$('prev').src=img;$('extra').hidden=!editId;$('dlg').showModal()}
+function fromCode(code){const k=known[code];edit(k?{code,name:k.name,cat:k.cat,img:k.img}:{code})}
+$('code').onchange=()=>{const k=known[$('code').value.trim()];if(k&&!$('name').value){$('name').value=k.name;$('cat').value=k.cat;img=k.img;$('prev').hidden=!img;if(img)$('prev').src=img}};
+$('photo').onchange=async e=>{const f=e.target.files[0];if(!f)return;
+ try{const b=await createImageBitmap(f),s=Math.min(1,600/Math.max(b.width,b.height)),c=el('canvas');
+ c.width=b.width*s;c.height=b.height*s;c.getContext('2d').drawImage(b,0,0,c.width,c.height);
+ img=c.toDataURL('image/jpeg',.75);$('prev').src=img;$('prev').hidden=false}catch{alert('Не удалось открыть фото. Попробуйте другое.')}};
+$('form').onsubmit=async e=>{e.preventDefault();
+ const i={id:editId||Date.now().toString(36)+Math.random().toString(36).slice(2),code:$('code').value.trim(),name:$('name').value.trim(),cat:$('cat').value,date:$('date').value,img};
+ try{await write('items',s=>s.put(i));if(i.code)await write('known',s=>s.put({code:i.code,name:i.name,cat:i.cat,img:i.img}));
+ $('dlg').close();await reload()}catch{alert('Не удалось сохранить. Проверьте свободную память телефона.')}};
+$('del').onclick=async()=>{if(!confirm('Удалить этот товар?'))return;await write('items',s=>s.delete(editId));$('dlg').close();reload()};
+$('cancel').onclick=()=>$('dlg').close();
+$('add').onclick=()=>edit({});
+async function stop(){const s=scanner;scanner=null;$('cam').close();if(s)try{await s.stop()}catch{}}
+$('scan').onclick=async()=>{$('cam').showModal();const s=scanner=new Html5Qrcode('reader');
+ try{await s.start({facingMode:'environment'},{fps:10,qrbox:{width:260,height:150}},async code=>{if(scanner!==s)return;await stop();fromCode(code)});
+  if(scanner!==s)await s.stop()}
+ catch{if(scanner===s){await stop();alert('Камера не открылась. Разрешите доступ к камере в настройках браузера.')}}};
+$('stop').onclick=stop;$('cam').oncancel=e=>{e.preventDefault();stop()};
+$('cal').onclick=()=>{const i=items.find(x=>x.id==editId);if(!i)return;
+ const d=new Date(i.date+'T09:00:00');d.setDate(d.getDate()-7);
+ const p=n=>String(n).padStart(2,'0'),day=d.getFullYear()+p(d.getMonth()+1)+p(d.getDate());
+ const title='Бруклин: через 7 дней истекает срок — '+i.name;
+ if(/iPhone|iPad/.test(navigator.userAgent)){
+  const ics=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Brooklyn//RU','BEGIN:VEVENT','UID:'+i.id+'@brooklyn',
+  'DTSTAMP:'+new Date().toISOString().replace(/[-:]|\.\d+/g,''),'DTSTART:'+day+'T090000','DTEND:'+day+'T093000',
+  'SUMMARY:'+title.replace(/[\\;,]/g,'\\$&'),'BEGIN:VALARM','TRIGGER:PT0M','ACTION:DISPLAY','DESCRIPTION:Бруклин','END:VALARM','END:VEVENT','END:VCALENDAR'].join('\r\n');
+  location.href=URL.createObjectURL(new Blob([ics],{type:'text/calendar'}));
+ }else window.open('https://calendar.google.com/calendar/render?action=TEMPLATE&text='+encodeURIComponent(title)+'&dates='+day+'T090000/'+day+'T093000')};
+async function notify(){
+ if(!('Notification'in window)||Notification.permission!='granted')return;
+ const list=items.filter(i=>days(i.date)>=0&&days(i.date)<=7),today=new Date().toDateString();
+ let last;try{last=localStorage.getItem('n')}catch{}
+ if(!list.length||last==today)return;
+ const r=await navigator.serviceWorker.ready;
+ r.showNotification('Бруклин: срок скоро истекает',{body:list.slice(0,5).map(i=>i.name).join(', '),icon:'icon-192.png'});
+ try{localStorage.setItem('n',today)}catch{}
+}
+$('notify').onclick=async()=>{if(!('Notification'in window))return alert('На айфоне сначала добавьте приложение на экран «Домой».');
+ if(await Notification.requestPermission()=='granted'){alert('Уведомления включены');notify()}else alert('Уведомления запрещены в настройках.')};
+$('save').onclick=async()=>{const a=el('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({items,known:Object.values(known)})],{type:'application/json'}));a.download='brooklyn-copy.json';a.click()};
+$('load').onclick=()=>$('file').click();
+$('file').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text());
+ await write('items',s=>d.items.forEach(x=>s.put(x)));await write('known',s=>d.known.forEach(x=>s.put(x)));await reload();alert('Готово')}catch{alert('Это не файл копии Бруклина.')}e.target.value=''};
+$('q').oninput=render;
+CATS.forEach(c=>$('cat').append(el('option','',c)));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&db){render();notify()}});
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');
+navigator.storage?.persist?.();
+open().then(d=>{db=d;reload()});
+</script></body></html>
